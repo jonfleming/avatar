@@ -435,6 +435,7 @@ void BluetoothA2DPSource::app_gap_callback(esp_bt_gap_cb_event_t event,
           s_a2d_state = APP_AV_STATE_CONNECTING;
           ESP_LOGI(BT_AV_TAG, "Device discovery stopped.");
           ESP_LOGI(BT_AV_TAG, "a2dp connecting to peer: %s", s_peer_bdname);
+          Serial.printf("a2dp connect %s %s\n", s_peer_bdname, to_str(peer_bd_addr));
           esp_a2d_connect(peer_bd_addr);
         } else {
           // not discovered, continue to discover
@@ -459,12 +460,13 @@ void BluetoothA2DPSource::app_gap_callback(esp_bt_gap_cb_event_t event,
       if (param->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS) {
         ESP_LOGI(BT_AV_TAG, "authentication success: %s",
                  param->auth_cmpl.device_name);
-        Serial.printf("pair ok %s\n", param->auth_cmpl.device_name);
+        Serial.printf("pair ok %s mac=%s key=%d\n", param->auth_cmpl.device_name,
+                      to_str(param->auth_cmpl.bda), param->auth_cmpl.lk_type);
       } else {
         ESP_LOGE(BT_AV_TAG, "authentication failed, status:%d",
                  param->auth_cmpl.stat);
-        Serial.printf("pair fail %d %s\n", param->auth_cmpl.stat,
-                      param->auth_cmpl.device_name);
+        Serial.printf("pair fail %d %s mac=%s\n", param->auth_cmpl.stat,
+                      param->auth_cmpl.device_name, to_str(param->auth_cmpl.bda));
       }
       break;
     }
@@ -510,17 +512,24 @@ void BluetoothA2DPSource::app_gap_callback(esp_bt_gap_cb_event_t event,
           BT_AV_TAG,
           "ESP_BT_GAP_CFM_REQ_EVT Please compare the numeric value: %" PRIu32,
           param->cfm_req.num_val);
-      Serial.printf("pair confirm %lu\n", (unsigned long)param->cfm_req.num_val);
+      Serial.printf("pair confirm %lu mac=%s auto-yes\n",
+                    (unsigned long)param->cfm_req.num_val, to_str(param->cfm_req.bda));
       esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, true);
       break;
 
 #if ESP_IDF_VERSION > ESP_IDF_VERSION_VAL(4, 4, 4)
     case ESP_BT_GAP_ACL_CONN_CMPL_STAT_EVT:
       ESP_LOGI(BT_AV_TAG, "ESP_BT_GAP_ACL_CONN_CMPL_STAT_EVT");
+      Serial.printf("acl connect stat=%d mac=%s handle=%u\n",
+                    param->acl_conn_cmpl_stat.stat, to_str(param->acl_conn_cmpl_stat.bda),
+                    param->acl_conn_cmpl_stat.handle);
       break;
 
     case ESP_BT_GAP_ACL_DISCONN_CMPL_STAT_EVT:
       ESP_LOGI(BT_AV_TAG, "ESP_BT_GAP_ACL_DISCONN_CMPL_STAT_EVT");
+      Serial.printf("acl disconnect reason=%d mac=%s handle=%u\n",
+                    param->acl_disconn_cmpl_stat.reason, to_str(param->acl_disconn_cmpl_stat.bda),
+                    param->acl_disconn_cmpl_stat.handle);
       connection_state = ESP_A2D_CONNECTION_STATE_DISCONNECTED;
       if (connection_state_callback != nullptr) {
         connection_state_callback(connection_state, connection_state_obj);
@@ -548,6 +557,8 @@ void BluetoothA2DPSource::app_gap_callback(esp_bt_gap_cb_event_t event,
 
     case ESP_BT_GAP_ENC_CHG_EVT:
       ESP_LOGI(BT_AV_TAG, "ESP_BT_GAP_ENC_CHG_EVT");
+      Serial.printf("encrypt mac=%s mode=%d\n", to_str(param->enc_chg.bda),
+                    param->enc_chg.enc_mode);
       break;
 #endif
 
@@ -674,6 +685,8 @@ void BluetoothA2DPSource::process_user_state_callbacks(uint16_t event,
       a2d = (esp_a2d_cb_param_t *)(param);
       ESP_LOGD(BT_AV_TAG, "%s ESP_A2D_CONNECTION_STATE_EVT: %s", __func__,
                to_str(a2d->conn_stat.state));
+      Serial.printf("a2dp state %s mac=%s rsn=%d\n", to_str(a2d->conn_stat.state),
+                    to_str(a2d->conn_stat.remote_bda), a2d->conn_stat.disc_rsn);
 
       // callback on state change
       connection_state = a2d->conn_stat.state;
@@ -856,6 +869,7 @@ void BluetoothA2DPSource::bt_app_av_state_connecting_hdlr(uint16_t event,
        * when connecting lasts more than 2 heart beat intervals.
        */
       if (++s_connecting_heatbeat_count >= 2) {
+        Serial.println("a2dp connect timeout");
         s_a2d_state = APP_AV_STATE_UNCONNECTED;
         s_connecting_heatbeat_count = 0;
       }

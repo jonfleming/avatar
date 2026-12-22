@@ -100,9 +100,69 @@ static void send_credit() {
   send_frame(LINK_CREDIT, payload, 2);
 }
 
+static char last_serial_status[48] = "";
+
+static void mac_text(const uint8_t *mac, char *out, size_t out_len) {
+  if (!mac) {
+    snprintf(out, out_len, "none");
+    return;
+  }
+  snprintf(out, out_len, "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4],
+           mac[5]);
+}
+
+static const char *conn_name(esp_a2d_connection_state_t state) {
+  switch (state) {
+    case ESP_A2D_CONNECTION_STATE_DISCONNECTED:
+      return "disconnected";
+    case ESP_A2D_CONNECTION_STATE_CONNECTING:
+      return "connecting";
+    case ESP_A2D_CONNECTION_STATE_CONNECTED:
+      return "connected";
+    case ESP_A2D_CONNECTION_STATE_DISCONNECTING:
+      return "disconnecting";
+    default:
+      return "unknown";
+  }
+}
+
+static const char *audio_name(esp_a2d_audio_state_t state) {
+  switch (state) {
+    case ESP_A2D_AUDIO_STATE_SUSPEND:
+      return "suspend";
+    case ESP_A2D_AUDIO_STATE_STARTED:
+      return "started";
+    default:
+      return "unknown";
+  }
+}
+
+static void log_bonds() {
+  int bond_count = esp_bt_gap_get_bond_device_num();
+  Serial.printf("[%lu] bonds=%d\n", millis(), bond_count);
+  if (bond_count <= 0) {
+    return;
+  }
+  esp_bd_addr_t bonded[8];
+  if (bond_count > 8) bond_count = 8;
+  if (esp_bt_gap_get_bond_device_list(&bond_count, bonded) != ESP_OK) {
+    Serial.println("bond list failed");
+    return;
+  }
+  for (int i = 0; i < bond_count; ++i) {
+    char mac[18];
+    mac_text(bonded[i], mac, sizeof(mac));
+    Serial.printf("[%lu] bond %s\n", millis(), mac);
+  }
+}
+
 static void send_status(const char *text) {
   send_frame(LINK_STATUS, (const uint8_t *)text, (uint16_t)strlen(text));
-  Serial.println(text);
+  if (strncmp(last_serial_status, text, sizeof(last_serial_status)) != 0) {
+    strncpy(last_serial_status, text, sizeof(last_serial_status) - 1);
+    last_serial_status[sizeof(last_serial_status) - 1] = 0;
+    Serial.printf("[%lu] %s\n", millis(), text);
+  }
 }
 
 static void send_speaker_target() {
@@ -274,23 +334,21 @@ static bool on_ssid(const char *ssid, esp_bd_addr_t address, int rssi) {
   } else {
     snprintf(label, sizeof(label), "unknown");
   }
-  Serial.printf("found %s rssi=%d\n", label, rssi);
-  char mac_text[18] = "";
-  if (address) {
-    snprintf(mac_text, sizeof(mac_text), "%02X:%02X:%02X:%02X:%02X:%02X", address[0], address[1],
-             address[2], address[3], address[4], address[5]);
-  }
+  char addr[18];
+  mac_text(address, addr, sizeof(addr));
+  Serial.printf("[%lu] found %s mac=%s rssi=%d match_mac=%d match_name=%d\n", millis(), label, addr,
+                rssi, mac_matches(address) ? 1 : 0, name_matches(ssid) ? 1 : 0);
   if (found_count < 12) {
     bool seen = false;
     for (int i = 0; i < found_count; ++i) {
-      if (found_speakers[i] == label || (mac_text[0] && found_macs[i] == mac_text)) {
+      if (found_speakers[i] == label || (addr[0] && found_macs[i] == addr)) {
         seen = true;
         break;
       }
     }
     if (!seen) {
       found_speakers[found_count] = label;
-      found_macs[found_count] = mac_text;
+      found_macs[found_count] = addr;
       found_count++;
       send_speaker_list();
     }
@@ -299,7 +357,7 @@ static bool on_ssid(const char *ssid, esp_bd_addr_t address, int rssi) {
   snprintf(status, sizeof(status), "found %s", label);
   send_status(status);
   if (mac_matches(address) || name_matches(ssid)) {
-    Serial.printf("connecting to %s\n", label);
+    Serial.printf("[%lu] connecting to %s mac=%s\n", millis(), label, addr);
     send_status("bt connecting");
     return true;
   }
@@ -350,13 +408,24 @@ static int32_t get_data_frames(Frame *frame, int32_t frame_count) {
 
 static void connection_changed(esp_a2d_connection_state_t state, void *obj) {
   (void)obj;
+  Serial.printf("[%lu] a2dp %s\n", millis(), conn_name(state));
   if (state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
-    Serial.println("bt connected");
     send_status("bt connected");
   } else if (state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
-    Serial.println("bt disconnected");
     send_status("bt scanning");
+  } else if (state == ESP_A2D_CONNECTION_STATE_CONNECTING) {
+    send_status("bt connecting");
   }
+}
+
+static void audio_changed(esp_a2d_audio_state_t state, void *obj) {
+  (void)obj;
+  Serial.printf("[%lu] audio %s\n", millis(), audio_name(state));
+}
+
+static void discovery_changed(esp_bt_gap_discovery_state_t state) {
+  Serial.printf("[%lu] discovery %s\n", millis(),
+                state == ESP_BT_GAP_DISCOVERY_STARTED ? "started" : "stopped");
 }
 
 static void handle_serial() {
@@ -385,8 +454,13 @@ static void handle_serial() {
     pcm_clear();
     Serial.println("tone off");
   } else if (line == "status") {
-    Serial.printf("connected=%d speaker=%s free=%u\n", a2dp_source.is_connected(),
-                  speaker_name.c_str(), (unsigned)pcm_free());
+    char target[18];
+    mac_text(have_speaker_mac ? speaker_mac : nullptr, target, sizeof(target));
+    Serial.printf("[%lu] connected=%d conn=%s audio=%s disc=%d speaker=%s mac=%s free=%u\n", millis(),
+                  a2dp_source.is_connected(), conn_name(a2dp_source.get_connection_state()),
+                  audio_name(a2dp_source.get_audio_state()), a2dp_source.is_discovery_active() ? 1 : 0,
+                  speaker_name.c_str(), target, (unsigned)pcm_free());
+    log_bonds();
   }
 }
 
@@ -406,7 +480,9 @@ void setup() {
     have_speaker_mac = true;
   }
   if (speaker_name.length()) {
-    Serial.printf("target speaker: %s\n", speaker_name.c_str());
+    char target[18];
+    mac_text(have_speaker_mac ? speaker_mac : nullptr, target, sizeof(target));
+    Serial.printf("target speaker: %s mac=%s\n", speaker_name.c_str(), target);
   } else {
     Serial.println("target speaker: first audio device found");
   }
@@ -418,6 +494,8 @@ void setup() {
   a2dp_source.set_ssid_callback(on_ssid);
   a2dp_source.set_data_callback_in_frames(get_data_frames);
   a2dp_source.set_on_connection_state_changed(connection_changed);
+  a2dp_source.set_on_audio_state_changed(audio_changed);
+  a2dp_source.set_discovery_mode_callback(discovery_changed);
   a2dp_source.set_ssp_enabled(true);
   a2dp_source.set_pin_code("0000", ESP_BT_PIN_TYPE_FIXED);
   a2dp_source.set_valid_cod_service(0xFFFF);
@@ -430,6 +508,8 @@ void setup() {
   a2dp_source.start();
   a2dp_source.set_connectable(true);
   a2dp_source.set_discoverability(ESP_BT_GENERAL_DISCOVERABLE);
+  Serial.printf("[%lu] local name=AvatarKnob connectable=1 discoverable=1\n", millis());
+  log_bonds();
   send_status("bt scanning");
 }
 
@@ -442,6 +522,17 @@ void loop() {
   if (millis() - last_credit_ms >= 8) {
     send_credit();
     last_credit_ms = millis();
+  }
+  static uint32_t last_log_ms = 0;
+  if (millis() - last_log_ms >= 5000) {
+    last_log_ms = millis();
+    char target[18];
+    mac_text(have_speaker_mac ? speaker_mac : nullptr, target, sizeof(target));
+    Serial.printf("[%lu] hb conn=%s audio=%s disc=%d a2dp=%d speaker=%s mac=%s free=%u bonds=%d\n",
+                  millis(), conn_name(a2dp_source.get_connection_state()),
+                  audio_name(a2dp_source.get_audio_state()), a2dp_source.is_discovery_active() ? 1 : 0,
+                  a2dp_source.is_connected() ? 1 : 0, speaker_name.c_str(), target,
+                  (unsigned)pcm_free(), esp_bt_gap_get_bond_device_num());
   }
   delay(2);
 }
