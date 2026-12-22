@@ -431,7 +431,7 @@ class BluetoothA2DPSource : public BluetoothA2DPCommon {
   bool handle_reconnect_logic();
 
   void set_scan_mode_connectable_default() override {
-    set_scan_mode_connectable(false);
+    set_scan_mode_connectable(true);
   }
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(4, 0, 0)

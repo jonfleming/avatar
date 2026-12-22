@@ -1,4 +1,7 @@
-"""Local brain for the Waveshare knob avatar.
+"""Retired local brain for the Waveshare knob avatar.
+
+The knob now talks to Hugging Face speech-to-speech at /v1/realtime.
+This file is kept only as a historical reference.
 
 The ESP32 streams 16 kHz 16-bit mono PCM over WebSocket. This server runs
 speech-to-text, a personality LLM, and text-to-speech, then returns WAV audio

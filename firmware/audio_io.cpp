@@ -29,6 +29,13 @@ static SemaphoreHandle_t play_mu = nullptr;
 static volatile bool play_ending = false;
 static volatile bool playing = false;
 static volatile float play_level = 0.0f;
+static volatile uint32_t play_queued_samples = 0;
+static volatile uint32_t play_played_samples = 0;
+static volatile uint32_t play_underruns = 0;
+static volatile bool play_primed = false;
+
+static const size_t PLAY_CHUNK_SAMPLES = 256;
+static const size_t PREBUFFER_SAMPLES = AUDIO_SAMPLE_RATE / 2;
 
 static void select_s3_dac(void) {
   gpio_config_t gpio_conf = {};
@@ -49,6 +56,9 @@ static void init_tx(uint32_t sample_rate) {
   }
 
   i2s_chan_config_t tx_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+  tx_chan_cfg.dma_desc_num = 8;
+  tx_chan_cfg.dma_frame_num = 480;
+  tx_chan_cfg.auto_clear_after_cb = true;
   ESP_ERROR_CHECK(i2s_new_channel(&tx_chan_cfg, &tx_chan, NULL));
 
   i2s_std_config_t tx_std_cfg = {
@@ -130,32 +140,83 @@ static void enqueue_samples(const int16_t *samples, size_t count) {
     return;
   }
   xSemaphoreTake(play_mu, portMAX_DELAY);
-  for (size_t i = 0; i < count; ++i) {
+  while (count > 0) {
     if (play_count >= play_cap) {
-      play_head = (play_head + 1) % play_cap;
-      play_count--;
+      size_t drop = play_count - play_cap + 1;
+      play_head = (play_head + drop) % play_cap;
+      play_count -= drop;
     }
-    play_buf[play_tail] = samples[i];
-    play_tail = (play_tail + 1) % play_cap;
-    play_count++;
+    size_t space_end = play_cap - play_tail;
+    size_t free_space = play_cap - play_count;
+    size_t n = count;
+    if (n > space_end) {
+      n = space_end;
+    }
+    if (n > free_space) {
+      n = free_space;
+    }
+    memcpy(play_buf + play_tail, samples, n * sizeof(int16_t));
+    play_tail = (play_tail + n) % play_cap;
+    play_count += n;
+    play_queued_samples += n;
+    samples += n;
+    count -= n;
   }
   playing = true;
   xSemaphoreGive(play_mu);
 }
 
+static void write_stereo(const int16_t *stereo, size_t frames) {
+  size_t written = 0;
+  i2s_channel_write(tx_chan, stereo, frames * 2 * sizeof(int16_t), &written, 1000);
+}
+
+static void write_silence(int16_t *stereo, size_t frames) {
+  memset(stereo, 0, frames * 2 * sizeof(int16_t));
+  write_stereo(stereo, frames);
+}
+
+static void send_bt_pcm(const int16_t *mono, size_t count) {
+  TickType_t start = xTaskGetTickCount();
+  while (!link_send_pcm(mono, count)) {
+    if (!link_bt_connected() || (xTaskGetTickCount() - start) >= pdMS_TO_TICKS(12)) {
+      break;
+    }
+    vTaskDelay(pdMS_TO_TICKS(1));
+  }
+}
+
 static void playback_task(void *arg) {
-  int16_t mono[256];
-  int16_t stereo[512];
+  int16_t mono[PLAY_CHUNK_SAMPLES];
+  int16_t stereo[PLAY_CHUNK_SAMPLES * 2];
   for (;;) {
     size_t n = 0;
     xSemaphoreTake(play_mu, portMAX_DELAY);
-    while (n < 256 && play_count > 0) {
-      mono[n++] = play_buf[play_head];
-      play_head = (play_head + 1) % play_cap;
-      play_count--;
+    if (!play_primed) {
+      if (play_count >= PREBUFFER_SAMPLES || (play_ending && play_count > 0)) {
+        play_primed = true;
+      }
+    }
+    if (play_primed) {
+      while (n < PLAY_CHUNK_SAMPLES && play_count > 0) {
+        size_t contig = play_cap - play_head;
+        size_t want = PLAY_CHUNK_SAMPLES - n;
+        if (want > play_count) {
+          want = play_count;
+        }
+        if (want > contig) {
+          want = contig;
+        }
+        memcpy(mono + n, play_buf + play_head, want * sizeof(int16_t));
+        play_head = (play_head + want) % play_cap;
+        play_count -= want;
+        play_played_samples += want;
+        n += want;
+      }
     }
     bool empty = play_count == 0;
     bool ending = play_ending;
+    bool primed = play_primed;
     xSemaphoreGive(play_mu);
 
     if (n == 0) {
@@ -163,9 +224,12 @@ static void playback_task(void *arg) {
       if (ending && empty) {
         playing = false;
         play_ending = false;
+        play_primed = false;
         play_level = 0.0f;
+      } else if (primed && !ending) {
+        play_underruns++;
       }
-      vTaskDelay(pdMS_TO_TICKS(8));
+      write_silence(stereo, PLAY_CHUNK_SAMPLES);
       continue;
     }
 
@@ -178,10 +242,12 @@ static void playback_task(void *arg) {
       stereo[i * 2 + 1] = s;
       acc += (float)s * (float)s;
     }
+    if (n < PLAY_CHUNK_SAMPLES) {
+      memset(stereo + n * 2, 0, (PLAY_CHUNK_SAMPLES - n) * 2 * sizeof(int16_t));
+    }
     play_level = sqrtf(acc / (float)n) / 32768.0f;
-    link_send_pcm(mono, n);
-    size_t written = 0;
-    i2s_channel_write(tx_chan, stereo, n * 2 * sizeof(int16_t), &written, 1000);
+    write_stereo(stereo, PLAY_CHUNK_SAMPLES);
+    send_bt_pcm(mono, n);
   }
 }
 
@@ -195,7 +261,7 @@ void audio_io_init(void) {
   }
   init_tx(AUDIO_SAMPLE_RATE);
   init_rx();
-  xTaskCreatePinnedToCore(playback_task, "playback", 4096, NULL, 5, NULL, 1);
+  xTaskCreatePinnedToCore(playback_task, "playback", 4096, NULL, 6, NULL, 1);
 }
 
 void audio_set_volume(uint8_t vol) {
@@ -222,6 +288,10 @@ void audio_play_reset(void) {
   play_ending = false;
   playing = false;
   play_level = 0.0f;
+  play_queued_samples = 0;
+  play_played_samples = 0;
+  play_underruns = 0;
+  play_primed = false;
   xSemaphoreGive(play_mu);
   link_send_stop();
 }
@@ -251,3 +321,9 @@ void audio_play_finish(void) { play_ending = true; }
 bool audio_is_playing(void) { return playing; }
 
 float audio_playback_level(void) { return play_level; }
+
+uint32_t audio_playback_played_samples(void) { return play_played_samples; }
+
+uint32_t audio_playback_queued_samples(void) { return play_queued_samples; }
+
+uint32_t audio_playback_underruns(void) { return play_underruns; }

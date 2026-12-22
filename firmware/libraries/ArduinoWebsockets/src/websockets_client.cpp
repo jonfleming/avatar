@@ -224,6 +224,8 @@ namespace websockets {
     #elif defined(ESP32)
         if(this->_optional_ssl_ca_cert) {
             client->setCACert(this->_optional_ssl_ca_cert);
+        } else {
+            client->setInsecure();
         }
         if(this->_optional_ssl_client_ca) {
             client->setCertificate(this->_optional_ssl_client_ca);

@@ -1,9 +1,11 @@
 #ifndef APP_CONFIG_H
 #define APP_CONFIG_H
 
-#define AVATAR_WS_PORT 8770
-#define AVATAR_WS_PATH "/ws"
-#define AVATAR_DEFAULT_SERVER_HOST "10.0.0.47"
+#define AVATAR_WS_PORT 443
+#define AVATAR_WS_LAN_PORT 8765
+#define AVATAR_WS_PATH "/v1/realtime"
+#define AVATAR_DEFAULT_SERVER_HOST "speech.techion.net"
+#define AVATAR_LEGACY_SERVER_HOST "10.0.0.47"
 
 #define AUDIO_SAMPLE_RATE 16000
 #define AUDIO_MIC_CHUNK_SAMPLES 320

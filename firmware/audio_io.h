@@ -18,6 +18,9 @@ bool audio_queue_wav_or_pcm(const uint8_t *data, size_t len);
 void audio_play_finish(void);
 bool audio_is_playing(void);
 float audio_playback_level(void);
+uint32_t audio_playback_played_samples(void);
+uint32_t audio_playback_queued_samples(void);
+uint32_t audio_playback_underruns(void);
 
 #ifdef __cplusplus
 }

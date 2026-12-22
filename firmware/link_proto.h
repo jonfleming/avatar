@@ -16,6 +16,9 @@ enum {
   LINK_STOP = 5,
   LINK_STATUS = 6,
   LINK_VOLUME = 7,
+  LINK_SPEAKER = 8,
+  LINK_SCAN = 9,
+  LINK_SPEAKERS = 10,
 };
 
 static inline uint8_t link_crc(uint8_t type, uint16_t len, const uint8_t *payload) {

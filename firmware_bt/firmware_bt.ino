@@ -3,6 +3,7 @@
 
 #include <Preferences.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 static const int DAC_MUTE_GPIO = 32;
@@ -20,17 +21,22 @@ static volatile size_t pcm_tail = 0;
 static volatile size_t pcm_count = 0;
 static portMUX_TYPE pcm_mux = portMUX_INITIALIZER_UNLOCKED;
 
-static const char *DEFAULT_SPEAKER = "Q28S";
-static const uint8_t Q28S_MAC[6] = {0x06, 0x06, 0x04, 0x00, 0x5A, 0xDC};
+static const char *DEFAULT_SPEAKER = "Flow";
+static const uint8_t DEFAULT_SPEAKER_MAC[6] = {0xF8, 0x3D, 0xC6, 0xB7, 0x0C, 0x39};
 
 static String speaker_name;
+static uint8_t speaker_mac[6] = {0};
+static bool have_speaker_mac = false;
 static String found_speakers[12];
+static String found_macs[12];
 static int found_count = 0;
 static bool tone_mode = false;
 static float tone_phase = 0.0f;
 static float resample_pos = 0.0f;
 static int16_t last_sample = 0;
 static uint8_t volume = 90;
+static bool play_primed = false;
+static const size_t PREBUFFER_SAMPLES = 1600;
 
 static uint8_t rx_buf[8 + LINK_MAX_PAYLOAD];
 static uint16_t rx_len = 0;
@@ -99,14 +105,79 @@ static void send_status(const char *text) {
   Serial.println(text);
 }
 
+static void send_speaker_target() {
+  String spec = speaker_name;
+  if (have_speaker_mac) {
+    char mac[18];
+    snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", speaker_mac[0], speaker_mac[1],
+             speaker_mac[2], speaker_mac[3], speaker_mac[4], speaker_mac[5]);
+    spec += "|";
+    spec += mac;
+  }
+  send_frame(LINK_SPEAKER, (const uint8_t *)spec.c_str(), (uint16_t)spec.length());
+}
+
+static void send_speaker_list() {
+  String list;
+  for (int i = 0; i < found_count; ++i) {
+    list += found_speakers[i];
+    if (found_macs[i].length()) {
+      list += "|";
+      list += found_macs[i];
+    }
+    list += "\n";
+  }
+  send_frame(LINK_SPEAKERS, (const uint8_t *)list.c_str(), (uint16_t)list.length());
+}
+
+static bool parse_mac(const String &text, uint8_t *mac) {
+  unsigned int b[6];
+  if (sscanf(text.c_str(), "%02x:%02x:%02x:%02x:%02x:%02x", &b[0], &b[1], &b[2], &b[3], &b[4],
+             &b[5]) != 6) {
+    return false;
+  }
+  for (int i = 0; i < 6; ++i) {
+    mac[i] = (uint8_t)b[i];
+  }
+  return true;
+}
+
+static void apply_speaker(String spec) {
+  spec.trim();
+  String name = spec;
+  String mac_text;
+  int bar = spec.indexOf('|');
+  if (bar >= 0) {
+    name = spec.substring(0, bar);
+    mac_text = spec.substring(bar + 1);
+    name.trim();
+    mac_text.trim();
+  }
+  speaker_name = name;
+  prefs.putString("speaker", speaker_name);
+  have_speaker_mac = parse_mac(mac_text, speaker_mac);
+  if (have_speaker_mac) {
+    prefs.putBytes("mac", speaker_mac, 6);
+  } else {
+    prefs.remove("mac");
+  }
+  Serial.printf("speaker=%s\n", speaker_name.c_str());
+  ESP.restart();
+}
+
 static void handle_frame(uint8_t type, const uint8_t *payload, uint16_t len) {
   if (type == LINK_PCM && len >= 2) {
     pcm_push((const int16_t *)payload, len / 2);
+    send_credit();
   } else if (type == LINK_PLAY) {
     pcm_clear();
+    play_primed = false;
+    send_credit();
     send_status(a2dp_source.is_connected() ? "bt connected" : "bt waiting");
   } else if (type == LINK_STOP) {
     pcm_clear();
+    play_primed = false;
+    send_credit();
   } else if (type == LINK_VOLUME && len >= 1) {
     volume = payload[0];
     a2dp_source.set_volume(volume);
@@ -114,6 +185,18 @@ static void handle_frame(uint8_t type, const uint8_t *payload, uint16_t len) {
     send_frame(LINK_HELLO, nullptr, 0);
     send_credit();
     send_status(a2dp_source.is_connected() ? "bt connected" : "bt scanning");
+    send_speaker_target();
+    send_speaker_list();
+  } else if (type == LINK_SPEAKER && len > 0) {
+    String spec;
+    spec.reserve(len + 1);
+    for (uint16_t i = 0; i < len; ++i) {
+      spec += (char)payload[i];
+    }
+    apply_speaker(spec);
+  } else if (type == LINK_SCAN) {
+    send_speaker_target();
+    send_speaker_list();
   }
 }
 
@@ -164,7 +247,7 @@ static void feed_byte(uint8_t b) {
 }
 
 static bool mac_matches(const uint8_t *address) {
-  return address && memcmp(address, Q28S_MAC, 6) == 0;
+  return have_speaker_mac && address && memcmp(address, speaker_mac, 6) == 0;
 }
 
 static bool name_matches(const char *ssid) {
@@ -192,16 +275,24 @@ static bool on_ssid(const char *ssid, esp_bd_addr_t address, int rssi) {
     snprintf(label, sizeof(label), "unknown");
   }
   Serial.printf("found %s rssi=%d\n", label, rssi);
+  char mac_text[18] = "";
+  if (address) {
+    snprintf(mac_text, sizeof(mac_text), "%02X:%02X:%02X:%02X:%02X:%02X", address[0], address[1],
+             address[2], address[3], address[4], address[5]);
+  }
   if (found_count < 12) {
     bool seen = false;
     for (int i = 0; i < found_count; ++i) {
-      if (found_speakers[i] == label) {
+      if (found_speakers[i] == label || (mac_text[0] && found_macs[i] == mac_text)) {
         seen = true;
         break;
       }
     }
     if (!seen) {
-      found_speakers[found_count++] = label;
+      found_speakers[found_count] = label;
+      found_macs[found_count] = mac_text;
+      found_count++;
+      send_speaker_list();
     }
   }
   char status[48];
@@ -224,6 +315,13 @@ static int16_t next_source_sample() {
       tone_phase -= 2.0f * PI;
     }
     return sample;
+  }
+  if (!play_primed) {
+    if (pcm_count >= PREBUFFER_SAMPLES) {
+      play_primed = true;
+    } else {
+      return 0;
+    }
   }
   int16_t sample = last_sample;
   if (pcm_pop(&sample)) {
@@ -253,8 +351,10 @@ static int32_t get_data_frames(Frame *frame, int32_t frame_count) {
 static void connection_changed(esp_a2d_connection_state_t state, void *obj) {
   (void)obj;
   if (state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+    Serial.println("bt connected");
     send_status("bt connected");
   } else if (state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
+    Serial.println("bt disconnected");
     send_status("bt scanning");
   }
 }
@@ -271,14 +371,10 @@ static void handle_serial() {
       Serial.println(found_speakers[i]);
     }
   } else if (line.startsWith("speaker ")) {
-    speaker_name = line.substring(8);
-    speaker_name.trim();
-    prefs.putString("speaker", speaker_name);
-    Serial.printf("speaker=%s\n", speaker_name.c_str());
-    ESP.restart();
+    apply_speaker(line.substring(8));
   } else if (line == "speaker") {
-    speaker_name = "";
     prefs.remove("speaker");
+    prefs.remove("mac");
     Serial.println("speaker=any");
     ESP.restart();
   } else if (line == "tone") {
@@ -304,6 +400,11 @@ void setup() {
 
   prefs.begin("avatar-bt", false);
   speaker_name = prefs.getString("speaker", DEFAULT_SPEAKER);
+  have_speaker_mac = prefs.getBytes("mac", speaker_mac, 6) == 6;
+  if (!have_speaker_mac && speaker_name.equalsIgnoreCase(DEFAULT_SPEAKER)) {
+    memcpy(speaker_mac, DEFAULT_SPEAKER_MAC, 6);
+    have_speaker_mac = true;
+  }
   if (speaker_name.length()) {
     Serial.printf("target speaker: %s\n", speaker_name.c_str());
   } else {
@@ -319,13 +420,16 @@ void setup() {
   a2dp_source.set_on_connection_state_changed(connection_changed);
   a2dp_source.set_ssp_enabled(true);
   a2dp_source.set_pin_code("0000", ESP_BT_PIN_TYPE_FIXED);
-  if (speaker_name.equalsIgnoreCase(DEFAULT_SPEAKER) || speaker_name.isEmpty()) {
-    a2dp_source.set_auto_reconnect((uint8_t *)Q28S_MAC, 8);
+  a2dp_source.set_valid_cod_service(0xFFFF);
+  if (have_speaker_mac) {
+    a2dp_source.set_auto_reconnect(speaker_mac, 8);
   } else {
     a2dp_source.set_auto_reconnect(true);
   }
   a2dp_source.set_volume(volume);
   a2dp_source.start();
+  a2dp_source.set_connectable(true);
+  a2dp_source.set_discoverability(ESP_BT_GENERAL_DISCOVERABLE);
   send_status("bt scanning");
 }
 
@@ -335,7 +439,7 @@ void loop() {
     feed_byte((uint8_t)LinkSerial.read());
   }
   static uint32_t last_credit_ms = 0;
-  if (millis() - last_credit_ms >= 20) {
+  if (millis() - last_credit_ms >= 8) {
     send_credit();
     last_credit_ms = millis();
   }

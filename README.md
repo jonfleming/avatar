@@ -1,29 +1,18 @@
 # Animated AI Avatar
 
-Voice companion for the Waveshare ESP32-S3-Knob-Touch-LCD-1.8. The round 360×360 screen draws a local 2D face. Speech goes over Wi-Fi to a nearby PC, which runs speech-to-text, an LLM personality, and text-to-speech.
+Voice companion for the Waveshare ESP32-S3-Knob-Touch-LCD-1.8. The round 360×360 screen draws a local 2D face. Speech goes over Wi-Fi to Hugging Face speech-to-speech.
 
 ## What runs where
 
 - **Board (ESP32-S3):** microphone capture, push-to-talk, speaker playback, face animation, knob volume, haptics
-- **PC brain (`server/`):** Whisper STT, Ollama LLM, Windows speech TTS, emotion tags
+- **Speech backend:** the existing speech-to-speech server on port **8765**, published as `wss://speech.techion.net/v1/realtime`
 - **Second chip (ESP32-U4WDH):** Bluetooth A2DP source firmware in `firmware_bt/`. It receives 16 kHz speech from the S3 over the inter-chip UART and streams it to a Bluetooth speaker. It also drives the DAC mute line high so the 3.5 mm jack still works.
 
 USB-C orientation selects which MCU you flash. The S3 side enumerates as USB Serial/JTAG.
 
-## Brain
+The old `server/` Whisper/Ollama/SAPI brain is retired. Start speech-to-speech with visemes enabled so the mouth can follow `--enable_visemes` cues.
 
-```powershell
-cd C:\Projects\avatar\server
-uv venv
-.\.venv\Scripts\Activate.ps1
-uv pip install -r requirements.txt
-copy .env.example .env
-python server.py
-```
-
-Ollama should be running locally with the model named in `.env`. Set `DEMO_MODE=true` to skip STT/LLM and hear a canned reply.
-
-The server listens on port **8770**.
+A LAN IPv4 host uses `ws://<ip>:8765/v1/realtime`. A hostname uses `wss://<host>/v1/realtime`.
 
 ## Firmware
 
@@ -34,7 +23,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoo
 arduino-cli upload -p COM3 --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=cdc,PartitionScheme=huge_app" C:\Projects\avatar\firmware
 ```
 
-On first boot the board starts the `avatar-setup` access point. Join it, open `http://192.168.4.1`, and enter Wi-Fi plus the PC address (`10.0.0.47` on this machine unless it changed). Serial command `wifi` clears saved credentials. Serial command `host 10.0.0.47` updates the brain address.
+The `avatar-setup` access point stays available after Wi-Fi connects. Join it and open `http://192.168.4.1`, or open the knob LAN address such as `http://10.0.0.42`. The page sets Wi-Fi, speech host, and Bluetooth speaker. Leave the password blank to keep the saved one. Serial command `wifi` clears saved credentials. Serial command `host speech.techion.net` updates the speech host. Serial command `speaker Flow|F8:3D:C6:B7:0C:39` selects a Bluetooth sink. Use `host 10.0.0.47` to talk to a LAN speech-to-speech instance on port 8765.
 
 ## Controls
 
@@ -52,7 +41,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32" --libraries "C:\Projects\avatar\f
 arduino-cli upload -p COM14 --fqbn "esp32:esp32:esp32" C:\Projects\avatar\firmware_bt
 ```
 
-Put the speaker in pairing mode. The default target is `Q28S` at `06:06:04:00:5A:DC`. On the U4WDH serial console:
+Put the speaker in pairing mode, or leave Bluetooth Audio Receiver open on Flow. The default target is `Flow` at `F8:3D:C6:B7:0C:39`. Choose another sink from the S3 config page. On the U4WDH serial console:
 
 - `scan` lists speakers seen so far
 - `speaker K07` saves a name filter and reconnects

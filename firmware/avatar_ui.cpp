@@ -177,10 +177,14 @@ void avatar_set_emotion(const char *value) {
 }
 
 void avatar_set_status(const char *text) {
-  if (!lcd_lvgl_lock(50)) {
+  const char *next = text ? text : "";
+  if (!lcd_lvgl_lock(10)) {
     return;
   }
-  lv_label_set_text(status, text ? text : "");
+  const char *current = lv_label_get_text(status);
+  if (!current || strcmp(current, next) != 0) {
+    lv_label_set_text(status, next);
+  }
   lcd_lvgl_unlock();
 }
 

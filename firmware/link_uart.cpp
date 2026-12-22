@@ -8,6 +8,8 @@ static HardwareSerial LinkSerial(1);
 static uint16_t tx_credits = 0;
 static bool bt_connected = false;
 static char bt_status[48] = "bt idle";
+static char speaker_list[512] = "";
+static char speaker_target[64] = "";
 
 static uint8_t rx_buf[8 + LINK_MAX_PAYLOAD];
 static uint16_t rx_len = 0;
@@ -39,6 +41,14 @@ static void handle_frame(uint8_t type, const uint8_t *payload, uint16_t len) {
     bt_connected = strstr(bt_status, "connected") != nullptr;
   } else if (type == LINK_HELLO) {
     send_frame(LINK_HELLO, nullptr, 0);
+  } else if (type == LINK_SPEAKERS) {
+    size_t n = len < sizeof(speaker_list) - 1 ? len : sizeof(speaker_list) - 1;
+    memcpy(speaker_list, payload, n);
+    speaker_list[n] = 0;
+  } else if (type == LINK_SPEAKER && len > 0) {
+    size_t n = len < sizeof(speaker_target) - 1 ? len : sizeof(speaker_target) - 1;
+    memcpy(speaker_target, payload, n);
+    speaker_target[n] = 0;
   }
 }
 
@@ -109,24 +119,35 @@ void link_send_stop(void) {
 
 void link_send_volume(uint8_t volume) { send_frame(LINK_VOLUME, &volume, 1); }
 
-void link_send_pcm(const int16_t *samples, size_t count) {
-  if (!samples || count == 0 || tx_credits < 64) {
-    return;
+bool link_send_pcm(const int16_t *samples, size_t count) {
+  if (!samples || count == 0) {
+    return true;
   }
   size_t bytes = count * sizeof(int16_t);
-  if (bytes > tx_credits) {
-    bytes = tx_credits & ~1U;
-  }
   if (bytes > LINK_MAX_PAYLOAD) {
     bytes = LINK_MAX_PAYLOAD;
   }
-  if (bytes < 2) {
-    return;
+  if (tx_credits < bytes) {
+    return false;
   }
   send_frame(LINK_PCM, (const uint8_t *)samples, (uint16_t)bytes);
-  tx_credits = (tx_credits > bytes) ? (uint16_t)(tx_credits - bytes) : 0;
+  tx_credits = (uint16_t)(tx_credits - bytes);
+  return count * sizeof(int16_t) == bytes;
 }
 
 bool link_bt_connected(void) { return bt_connected; }
 
 const char *link_bt_status(void) { return bt_status; }
+
+void link_send_speaker(const char *spec) {
+  if (!spec) {
+    return;
+  }
+  send_frame(LINK_SPEAKER, (const uint8_t *)spec, (uint16_t)strlen(spec));
+}
+
+void link_request_speakers(void) { send_frame(LINK_SCAN, nullptr, 0); }
+
+const char *link_speaker_list(void) { return speaker_list; }
+
+const char *link_speaker_target(void) { return speaker_target; }

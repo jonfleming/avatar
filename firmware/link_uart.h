@@ -14,9 +14,13 @@ void link_uart_poll(void);
 void link_send_play(void);
 void link_send_stop(void);
 void link_send_volume(uint8_t volume);
-void link_send_pcm(const int16_t *samples, size_t count);
+bool link_send_pcm(const int16_t *samples, size_t count);
 bool link_bt_connected(void);
 const char *link_bt_status(void);
+void link_send_speaker(const char *spec);
+void link_request_speakers(void);
+const char *link_speaker_list(void);
+const char *link_speaker_target(void);
 
 #ifdef __cplusplus
 }

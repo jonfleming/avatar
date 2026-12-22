@@ -15,6 +15,10 @@
 
 #include "BluetoothA2DPSource.h"
 
+#ifdef ARDUINO
+#include <Arduino.h>
+#endif
+
 #if IS_VALID_PLATFORM
 
 #if A2DP_MANAGED_ENCODER_SUPPORTED
@@ -166,7 +170,8 @@ void BluetoothA2DPSource::start(std::vector<const char *> names) {
   }
 
   if (ssp_enabled) {
-    /* Set default parameters for Secure Simple Pairing */
+    /* Windows uses numeric comparison with this source. The confirm handler
+     * auto-accepts because the knob has no pairing UI. */
     esp_bt_sp_param_t param_type = ESP_BT_SP_IOCAP_MODE;
     esp_bt_io_cap_t iocap = ESP_BT_IO_CAP_IO;
     esp_bt_gap_set_security_param(param_type, &iocap, sizeof(uint8_t));
@@ -176,7 +181,7 @@ void BluetoothA2DPSource::start(std::vector<const char *> names) {
    * Set default parameters for Legacy Pairing
    * Use variable pin, input pin code when pairing
    */
-  esp_bt_gap_set_pin(pin_type, 0, pin_code);
+  esp_bt_gap_set_pin(pin_type, pin_code_len, pin_code);
 
   /* create application task */
   app_task_start_up();
@@ -454,10 +459,12 @@ void BluetoothA2DPSource::app_gap_callback(esp_bt_gap_cb_event_t event,
       if (param->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS) {
         ESP_LOGI(BT_AV_TAG, "authentication success: %s",
                  param->auth_cmpl.device_name);
-        // esp_log_buffer_hex(BT_AV_TAG, param->auth_cmpl.bda, ESP_BD_ADDR_LEN);
+        Serial.printf("pair ok %s\n", param->auth_cmpl.device_name);
       } else {
         ESP_LOGE(BT_AV_TAG, "authentication failed, status:%d",
                  param->auth_cmpl.stat);
+        Serial.printf("pair fail %d %s\n", param->auth_cmpl.stat,
+                      param->auth_cmpl.device_name);
       }
       break;
     }
@@ -465,6 +472,7 @@ void BluetoothA2DPSource::app_gap_callback(esp_bt_gap_cb_event_t event,
       ESP_LOGI(BT_AV_TAG, "ESP_BT_GAP_PIN_REQ_EVT min_16_digit:%d",
                param->pin_req.min_16_digit);
       ESP_LOGI(BT_AV_TAG, "Input pin code: %s", pin_code);
+      Serial.printf("pair pin %s\n", pin_code);
       esp_bt_gap_pin_reply(param->pin_req.bda, true, pin_code_len, pin_code);
 
       // if (param->pin_req.min_16_digit) {
@@ -484,11 +492,14 @@ void BluetoothA2DPSource::app_gap_callback(esp_bt_gap_cb_event_t event,
       if (!ssp_enabled) break;
       ESP_LOGI(BT_AV_TAG, "ESP_BT_GAP_KEY_NOTIF_EVT passkey:%d",
                param->key_notif.passkey);
+      Serial.printf("pair passkey %d\n", param->key_notif.passkey);
       break;
     /* when Security Simple Pairing passkey requested, this event comes */
     case ESP_BT_GAP_KEY_REQ_EVT:
       if (!ssp_enabled) break;
       ESP_LOGI(BT_AV_TAG, "ESP_BT_GAP_KEY_REQ_EVT Please enter passkey!");
+      Serial.println("pair key requested");
+      esp_bt_gap_ssp_passkey_reply(param->key_req.bda, true, 0);
       break;
 
     /* when Security Simple Pairing user confirmation requested, this event
@@ -499,6 +510,7 @@ void BluetoothA2DPSource::app_gap_callback(esp_bt_gap_cb_event_t event,
           BT_AV_TAG,
           "ESP_BT_GAP_CFM_REQ_EVT Please compare the numeric value: %" PRIu32,
           param->cfm_req.num_val);
+      Serial.printf("pair confirm %lu\n", (unsigned long)param->cfm_req.num_val);
       esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, true);
       break;
 
@@ -598,12 +610,11 @@ void BluetoothA2DPSource::av_hdl_stack_evt(uint16_t event, void *p_param) {
         esp_a2d_source_register_data_callback(&ccall_bt_app_a2d_data_cb);
       }
 
-      /* Avoid the state error of s_a2d_state caused by the connection initiated
-       * by the peer device. */
-      // esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE,
-      // ESP_BT_NON_DISCOVERABLE);
+      /* Stay connectable so Windows can pair AvatarKnob and Bluetooth Audio
+       * Receiver can open an incoming A2DP connection. */
       delay_ms(10000);
-      set_scan_mode_connectable(false);
+      set_scan_mode_connectable(true);
+      set_discoverability(ESP_BT_GENERAL_DISCOVERABLE);
 
       if (reconnect_status == AutoReconnect && has_last_connection()) {
         ESP_LOGW(BT_AV_TAG, "Reconnecting to %s", to_str(last_connection));
@@ -704,8 +715,18 @@ void BluetoothA2DPSource::bt_app_av_sm_hdlr(uint16_t event, void *param) {
   /* select handler according to different states */
   switch (s_a2d_state) {
     case APP_AV_STATE_DISCOVERING:
-    case APP_AV_STATE_DISCOVERED:
+    case APP_AV_STATE_DISCOVERED: {
+      if (event == ESP_A2D_CONNECTION_STATE_EVT) {
+        esp_a2d_cb_param_t *a2d = (esp_a2d_cb_param_t *)param;
+        if (a2d && a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+          ESP_LOGI(BT_AV_TAG, "incoming a2dp connected");
+          esp_bt_gap_cancel_discovery();
+          s_a2d_state = APP_AV_STATE_CONNECTED;
+          s_media_state = APP_AV_MEDIA_STATE_IDLE;
+        }
+      }
       break;
+    }
     case APP_AV_STATE_UNCONNECTED:
       bt_app_av_state_unconnected_hdlr(event, param);
       break;
@@ -731,7 +752,11 @@ void BluetoothA2DPSource::bt_app_av_state_unconnected_hdlr(uint16_t event,
   switch (event) {
     case ESP_A2D_CONNECTION_STATE_EVT: {
       esp_a2d_cb_param_t *a2d = (esp_a2d_cb_param_t *)(param);
-      if (a2d && a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
+      if (a2d && a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+        ESP_LOGI(BT_AV_TAG, "incoming a2dp connected");
+        s_a2d_state = APP_AV_STATE_CONNECTED;
+        s_media_state = APP_AV_MEDIA_STATE_IDLE;
+      } else if (a2d && a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
         // Retry reconnect logic if enabled
         if (handle_reconnect_logic()) {
           ESP_LOGI(BT_AV_TAG, "Retrying reconnect to last address");
@@ -774,6 +799,8 @@ void BluetoothA2DPSource::bt_app_av_state_unconnected_hdlr(uint16_t event,
 bool BluetoothA2DPSource::handle_reconnect_logic() {
   if (!is_autoreconnect_allowed){
     ESP_LOGI(BT_AV_TAG, "Auto-reconnect disabled, not attempting to reconnect");
+    s_a2d_state = APP_AV_STATE_DISCOVERING;
+    esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, 10, 0);
     return false;
   }
   if (reconnect_status == AutoReconnect && reconnect_retries > 0) {
