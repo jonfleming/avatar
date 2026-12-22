@@ -6,3 +6,4 @@ firmware/build/
 firmware/.pio/
 *.bin
 *.elf
+backups/

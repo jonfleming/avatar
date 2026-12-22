@@ -1,5 +1,6 @@
 #include "audio_io.h"
 #include "app_config.h"
+#include "link_uart.h"
 
 #include <math.h>
 #include <string.h>
@@ -172,11 +173,13 @@ static void playback_task(void *arg) {
     float gain = (float)volume / (float)AUDIO_VOLUME_MAX;
     for (size_t i = 0; i < n; ++i) {
       int16_t s = (int16_t)(mono[i] * gain);
+      mono[i] = s;
       stereo[i * 2] = s;
       stereo[i * 2 + 1] = s;
       acc += (float)s * (float)s;
     }
     play_level = sqrtf(acc / (float)n) / 32768.0f;
+    link_send_pcm(mono, n);
     size_t written = 0;
     i2s_channel_write(tx_chan, stereo, n * 2 * sizeof(int16_t), &written, 1000);
   }
@@ -200,6 +203,7 @@ void audio_set_volume(uint8_t vol) {
     vol = AUDIO_VOLUME_MAX;
   }
   volume = vol;
+  link_send_volume((uint8_t)((vol * 127) / AUDIO_VOLUME_MAX));
 }
 
 uint8_t audio_get_volume(void) { return volume; }
@@ -219,6 +223,7 @@ void audio_play_reset(void) {
   playing = false;
   play_level = 0.0f;
   xSemaphoreGive(play_mu);
+  link_send_stop();
 }
 
 bool audio_queue_wav_or_pcm(const uint8_t *data, size_t len) {
@@ -233,7 +238,11 @@ bool audio_queue_wav_or_pcm(const uint8_t *data, size_t len) {
   if (pcm_len < 2) {
     return false;
   }
+  bool was_playing = playing;
   enqueue_samples((const int16_t *)pcm, pcm_len / 2);
+  if (!was_playing) {
+    link_send_play();
+  }
   return true;
 }
 

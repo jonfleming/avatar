@@ -6,7 +6,7 @@ Voice companion for the Waveshare ESP32-S3-Knob-Touch-LCD-1.8. The round 360×36
 
 - **Board (ESP32-S3):** microphone capture, push-to-talk, speaker playback, face animation, knob volume, haptics
 - **PC brain (`server/`):** Whisper STT, Ollama LLM, Windows speech TTS, emotion tags
-- **Second chip (ESP32-U4WDH):** leave the factory firmware in place. It owns the DAC mute line. If playback is silent, restore `ESP32-KNOB_ESP32_0.bin` from the Waveshare demo package.
+- **Second chip (ESP32-U4WDH):** Bluetooth A2DP source firmware in `firmware_bt/`. It receives 16 kHz speech from the S3 over the inter-chip UART and streams it to a Bluetooth speaker. It also drives the DAC mute line high so the 3.5 mm jack still works.
 
 USB-C orientation selects which MCU you flash. The S3 side enumerates as USB Serial/JTAG.
 
@@ -41,7 +41,28 @@ On first boot the board starts the `avatar-setup` access point. Join it, open `h
 - Hold the screen to talk, release to send
 - Tap while the avatar is speaking to stop
 - Turn the knob for volume
-- Plug headphones or powered speakers into the 3.5 mm jack
+- Plug headphones or powered speakers into the 3.5 mm jack, or pair a Bluetooth speaker
+
+## Bluetooth speaker
+
+Classic Bluetooth lives only on the ESP32-U4WDH. Flip the USB-C plug 180 degrees to flash that chip:
+
+```powershell
+arduino-cli compile --fqbn "esp32:esp32:esp32" --libraries "C:\Projects\avatar\firmware_bt\libraries" C:\Projects\avatar\firmware_bt
+arduino-cli upload -p COM14 --fqbn "esp32:esp32:esp32" C:\Projects\avatar\firmware_bt
+```
+
+Put the speaker in pairing mode. The default target is `Q28S` at `06:06:04:00:5A:DC`. On the U4WDH serial console:
+
+- `scan` lists speakers seen so far
+- `speaker K07` saves a name filter and reconnects
+- `speaker` clears the filter and accepts the first audio device
+- `tone` plays a 440 Hz test tone
+- `status` prints the current connection
+
+The previous U4WDH image is in `backups/esp32-u4wdh-before-avatar.bin`. Restore it with esptool if you want the factory Bluetooth firmware back.
+
+The S3 sends speech to the U4WDH as 16 kHz mono PCM. That fits this UART when the receiver grants credits; CD-quality stereo would not.
 
 ## Hardware notes used by this firmware
 

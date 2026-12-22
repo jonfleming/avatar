@@ -7,6 +7,7 @@
 #include "lcd_bl_pwm_bsp.h"
 #include "lcd_bsp.h"
 #include "lcd_config.h"
+#include "link_uart.h"
 
 #include <ArduinoJson.h>
 #include <ArduinoWebsockets.h>
@@ -35,6 +36,7 @@ static bool awaiting_reply = false;
 static uint32_t last_ws_retry_ms = 0;
 static uint32_t last_ping_ms = 0;
 static int16_t mic_chunk[AUDIO_MIC_CHUNK_SAMPLES];
+static char last_bt_status[48] = "";
 
 static void set_status(const char *text) { avatar_set_status(text); }
 
@@ -215,6 +217,8 @@ static void handle_serial() {
     save_host(line.substring(5));
     Serial.printf("host=%s\n", server_host.c_str());
     ws_connected = false;
+  } else if (line == "bt") {
+    Serial.printf("link %s\n", link_bt_status());
   }
 }
 
@@ -233,6 +237,7 @@ void setup() {
   }
 
   audio_io_init();
+  link_uart_init();
   haptic_init();
 
   knob_events = xEventGroupCreate();
@@ -270,6 +275,12 @@ void setup() {
 
 void loop() {
   handle_serial();
+  link_uart_poll();
+  if (strcmp(last_bt_status, link_bt_status()) != 0) {
+    strncpy(last_bt_status, link_bt_status(), sizeof(last_bt_status) - 1);
+    last_bt_status[sizeof(last_bt_status) - 1] = 0;
+    Serial.printf("link %s\n", last_bt_status);
+  }
   avatar_ui_tick();
 
   if (portal_active) {
@@ -338,6 +349,9 @@ void loop() {
     avatar_set_mouth_level(audio_playback_level() * 6.0f);
     set_status("speaking");
   } else if (!awaiting_reply && !talking) {
+    if (link_bt_connected()) {
+      set_status("bt speaker");
+    }
     avatar_set_mouth_level(0);
   }
 
