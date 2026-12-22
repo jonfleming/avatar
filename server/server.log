@@ -1,0 +1,7 @@
+[17:34:05] Whisper model 'small' ready
+[17:34:05] Ollama at http://127.0.0.1:11434 model=llama3.2:3b
+[17:34:05] Avatar brain listening on ws://0.0.0.0:8770/ws
+[17:34:07] device connected
+[17:36:06] STT: 'Testing, testing.'
+[17:36:07] LLM [thinking]: Hmmm, all clear!
+[17:37:27] device connected

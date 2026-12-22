@@ -1,0 +1,22 @@
+C:\Projects\avatar\server\server.py:201: DeprecationWarning: 
+        on_event is deprecated, use lifespan dependencies instead.
+
+        Read more about it in the
+        [FastAPI docs for Lifespan Dependencies](https://fastapi.tiangolo.com/advanced/lifespan/).
+        
+  @app.on_event("startup")
+C:\Projects\avatar\server\server.py:210: DeprecationWarning: 
+        on_event is deprecated, use lifespan dependencies instead.
+
+        Read more about it in the
+        [FastAPI docs for Lifespan Dependencies](https://fastapi.tiangolo.com/advanced/lifespan/).
+        
+  @app.on_event("shutdown")
+INFO:     Started server process [85088]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8770 (Press CTRL+C to quit)
+INFO:     10.0.0.42:51055 - "WebSocket /ws" [accepted]
+INFO:     connection open
+INFO:     10.0.0.42:51056 - "WebSocket /ws" [accepted]
+INFO:     connection open
