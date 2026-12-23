@@ -27,6 +27,10 @@ static const char *SESSION_UPDATE =
     "\"audio\":{\"input\":{\"turn_detection\":{\"type\":\"server_vad\",\"threshold\":0.4,"
     "\"silence_duration_ms\":800,\"interrupt_response\":true}}}}}";
 
+static const char *GREETING =
+    "{\"type\":\"response.create\",\"response\":{\"output_modalities\":[\"audio\"],"
+    "\"instructions\":\"Say 'How can I help?'\"}}";
+
 static Preferences prefs;
 static WebsocketsClient ws;
 static WebServer portal(80);
@@ -45,6 +49,9 @@ static bool ws_connected = false;
 static bool session_ready = false;
 static bool talking = false;
 static bool awaiting_reply = false;
+static bool bt_greeted = false;
+static bool bt_was_connected = false;
+static uint32_t bt_connected_at_ms = 0;
 static uint32_t last_ws_retry_ms = 0;
 static uint32_t last_ping_ms = 0;
 static int16_t mic_chunk[AUDIO_MIC_CHUNK_SAMPLES];
@@ -61,6 +68,7 @@ static VisemeCue viseme_cues[VISEME_CAP];
 static size_t viseme_count = 0;
 
 static void set_status(const char *text) { avatar_set_status(text); }
+static void maybe_greet();
 
 static void knob_left_cb(void *arg, void *data) {
   (void)arg;
@@ -248,6 +256,7 @@ static void start_portal() {
     }
     ws_connected = false;
     session_ready = false;
+    bt_greeted = false;
     portal.send(200, "text/html", portal_page("Saved."));
   });
   portal.onNotFound([]() {
@@ -445,6 +454,7 @@ static void handle_json(const String &payload) {
     set_status("hold to talk");
     avatar_set_emotion("idle");
     Serial.println("realtime session ready");
+    maybe_greet();
   } else if (strcmp(type, "input_audio_buffer.speech_started") == 0) {
     if (!talking) {
       avatar_set_emotion("listening");
@@ -485,12 +495,38 @@ static void handle_json(const String &payload) {
   }
 }
 
+static void maybe_greet() {
+  bool connected = link_bt_connected();
+  if (!connected) {
+    bt_greeted = false;
+    bt_was_connected = false;
+    return;
+  }
+  if (!bt_was_connected) {
+    bt_was_connected = true;
+    bt_connected_at_ms = millis();
+  }
+  if (bt_greeted || !ws_connected || !session_ready || talking || awaiting_reply || audio_is_playing()) {
+    return;
+  }
+  if (millis() - bt_connected_at_ms < 400) {
+    return;
+  }
+  bt_greeted = true;
+  awaiting_reply = true;
+  avatar_set_emotion("thinking");
+  set_status("greeting");
+  send_json(GREETING);
+  Serial.println("greeting sent");
+}
+
 static void connect_ws() {
   if (WiFi.status() != WL_CONNECTED) {
     return;
   }
   set_status("connecting brain");
   session_ready = false;
+  bt_greeted = false;
   String url;
   if (server_host.startsWith("ws://") || server_host.startsWith("wss://")) {
     url = server_host;
@@ -517,6 +553,7 @@ static void start_talk() {
   talking = true;
   awaiting_reply = false;
   speaking_ui = false;
+  bt_greeted = true;
   audio_play_reset();
   clear_visemes();
   send_json("{\"type\":\"response.cancel\"}");
@@ -552,6 +589,7 @@ static void handle_serial() {
     Serial.printf("host=%s\n", server_host.c_str());
     ws_connected = false;
     session_ready = false;
+    bt_greeted = false;
   } else if (line == "bt") {
     Serial.printf("link %s\n", link_bt_status());
   } else if (line.startsWith("speaker ")) {
@@ -599,6 +637,7 @@ void setup() {
     if (event == WebsocketsEvent::ConnectionClosed) {
       ws_connected = false;
       session_ready = false;
+      bt_greeted = false;
       set_status("brain offline");
     }
   });
@@ -643,6 +682,7 @@ void loop() {
       ws.ping();
       last_ping_ms = millis();
     }
+    maybe_greet();
   } else if (WiFi.status() == WL_CONNECTED && millis() - last_ws_retry_ms > 3000) {
     last_ws_retry_ms = millis();
     connect_ws();

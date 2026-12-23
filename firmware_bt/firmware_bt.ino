@@ -23,6 +23,7 @@ static portMUX_TYPE pcm_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static const char *DEFAULT_SPEAKER = "Flow";
 static const uint8_t DEFAULT_SPEAKER_MAC[6] = {0xF8, 0x3D, 0xC6, 0xB7, 0x0C, 0x39};
+static bool wait_for_windows_pair = false;
 
 static String speaker_name;
 static uint8_t speaker_mac[6] = {0};
@@ -356,6 +357,11 @@ static bool on_ssid(const char *ssid, esp_bd_addr_t address, int rssi) {
   char status[48];
   snprintf(status, sizeof(status), "found %s", label);
   send_status(status);
+  if (wait_for_windows_pair) {
+    Serial.printf("[%lu] Flow seen; waiting for Windows to finish pairing AvatarKnob\n", millis());
+    send_status("bt waiting");
+    return false;
+  }
   if (mac_matches(address) || name_matches(ssid)) {
     Serial.printf("[%lu] connecting to %s mac=%s\n", millis(), label, addr);
     send_status("bt connecting");
@@ -412,7 +418,7 @@ static void connection_changed(esp_a2d_connection_state_t state, void *obj) {
   if (state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
     send_status("bt connected");
   } else if (state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
-    send_status("bt scanning");
+    send_status(wait_for_windows_pair ? "bt waiting" : "bt scanning");
   } else if (state == ESP_A2D_CONNECTION_STATE_CONNECTING) {
     send_status("bt connecting");
   }
@@ -499,7 +505,13 @@ void setup() {
   a2dp_source.set_ssp_enabled(true);
   a2dp_source.set_pin_code("0000", ESP_BT_PIN_TYPE_FIXED);
   a2dp_source.set_valid_cod_service(0xFFFF);
-  if (have_speaker_mac) {
+  wait_for_windows_pair = speaker_name.equalsIgnoreCase("Flow") ||
+                          (have_speaker_mac && memcmp(speaker_mac, DEFAULT_SPEAKER_MAC, 6) == 0);
+  if (wait_for_windows_pair) {
+    /* Pair AvatarKnob from Windows first. Bluetooth Audio Receiver then
+     * opens the A2DP connection; the knob accepts that incoming link. */
+    a2dp_source.set_auto_reconnect(false);
+  } else if (have_speaker_mac) {
     a2dp_source.set_auto_reconnect(speaker_mac, 8);
   } else {
     a2dp_source.set_auto_reconnect(true);
@@ -508,9 +520,16 @@ void setup() {
   a2dp_source.start();
   a2dp_source.set_connectable(true);
   a2dp_source.set_discoverability(ESP_BT_GENERAL_DISCOVERABLE);
+  if (wait_for_windows_pair) {
+    esp_bt_gap_cancel_discovery();
+    Serial.printf("[%lu] waiting for Windows to pair AvatarKnob, then open Bluetooth Audio Receiver\n",
+                  millis());
+    send_status("bt waiting");
+  } else {
+    send_status("bt scanning");
+  }
   Serial.printf("[%lu] local name=AvatarKnob connectable=1 discoverable=1\n", millis());
   log_bonds();
-  send_status("bt scanning");
 }
 
 void loop() {

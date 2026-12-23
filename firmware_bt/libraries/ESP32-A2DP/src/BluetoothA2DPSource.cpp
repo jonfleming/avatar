@@ -454,6 +454,9 @@ void BluetoothA2DPSource::app_gap_callback(esp_bt_gap_cb_event_t event,
       break;
     }
     case ESP_BT_GAP_RMT_SRVCS_EVT:
+      Serial.printf("sdp services stat=%d mac=%s n=%d\n", param->rmt_srvcs.stat,
+                    to_str(param->rmt_srvcs.bda), param->rmt_srvcs.num_uuids);
+      break;
     case ESP_BT_GAP_RMT_SRVC_REC_EVT:
       break;
     case ESP_BT_GAP_AUTH_CMPL_EVT: {
@@ -624,18 +627,36 @@ void BluetoothA2DPSource::av_hdl_stack_evt(uint16_t event, void *p_param) {
       /* Stay connectable so Windows can pair AvatarKnob and Bluetooth Audio
        * Receiver can open an incoming A2DP connection. */
       delay_ms(10000);
+      {
+        /* Set COD after A2DP init; the profile overwrites an earlier value. */
+        esp_bt_cod_t cod = {};
+        cod.major = ESP_BT_COD_MAJOR_DEV_AV;
+        cod.minor = 0;
+        cod.service = ESP_BT_COD_SRVC_CAPTURING | ESP_BT_COD_SRVC_AUDIO;
+        esp_err_t cod_err = esp_bt_gap_set_cod(cod, ESP_BT_INIT_COD);
+        delay_ms(200);
+        if (esp_bt_gap_get_cod(&cod) == ESP_OK) {
+          Serial.printf("cod set=%d major=%d minor=%d service=0x%x\n", (int)cod_err,
+                        (int)cod.major, (int)cod.minor, (unsigned)cod.service);
+        }
+      }
       set_scan_mode_connectable(true);
       set_discoverability(ESP_BT_GENERAL_DISCOVERABLE);
+      Serial.println("scan mode connectable+discoverable");
 
       if (reconnect_status == AutoReconnect && has_last_connection()) {
         ESP_LOGW(BT_AV_TAG, "Reconnecting to %s", to_str(last_connection));
         memcpy(peer_bd_addr, last_connection, ESP_BD_ADDR_LEN);
         connect_to(last_connection);
         s_a2d_state = APP_AV_STATE_CONNECTING;
-      } else {
+      } else if (reconnect_status == AutoReconnect) {
         ESP_LOGI(BT_AV_TAG, "Starting device discovery...");
         s_a2d_state = APP_AV_STATE_DISCOVERING;
         esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, 10, 0);
+      } else {
+        ESP_LOGI(BT_AV_TAG, "Waiting for incoming pairing and A2DP");
+        Serial.println("waiting for incoming pair/a2dp");
+        s_a2d_state = APP_AV_STATE_UNCONNECTED;
       }
       // create and start heart beat timer
       int tmr_id = 0;
@@ -654,6 +675,14 @@ void BluetoothA2DPSource::av_hdl_stack_evt(uint16_t event, void *p_param) {
 
 void BluetoothA2DPSource::app_a2d_callback(esp_a2d_cb_event_t event,
                                         esp_a2d_cb_param_t *param) {
+  if (event == ESP_A2D_PROF_STATE_EVT &&
+      param->a2d_prof_stat.init_state == ESP_A2D_INIT_SUCCESS) {
+    esp_bt_cod_t cod = {};
+    cod.major = ESP_BT_COD_MAJOR_DEV_AV;
+    cod.minor = 0;
+    cod.service = ESP_BT_COD_SRVC_CAPTURING | ESP_BT_COD_SRVC_AUDIO;
+    esp_bt_gap_set_cod(cod, ESP_BT_INIT_COD);
+  }
 #if A2DP_MANAGED_ENCODER_SUPPORTED
   // stream endpoints must be registered after the A2DP profile has been
   // initialized and before a connection is established: we do this here
@@ -767,6 +796,7 @@ void BluetoothA2DPSource::bt_app_av_state_unconnected_hdlr(uint16_t event,
       esp_a2d_cb_param_t *a2d = (esp_a2d_cb_param_t *)(param);
       if (a2d && a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
         ESP_LOGI(BT_AV_TAG, "incoming a2dp connected");
+        Serial.println("incoming a2dp connected");
         s_a2d_state = APP_AV_STATE_CONNECTED;
         s_media_state = APP_AV_MEDIA_STATE_IDLE;
       } else if (a2d && a2d->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
@@ -811,9 +841,11 @@ void BluetoothA2DPSource::bt_app_av_state_unconnected_hdlr(uint16_t event,
 
 bool BluetoothA2DPSource::handle_reconnect_logic() {
   if (!is_autoreconnect_allowed){
-    ESP_LOGI(BT_AV_TAG, "Auto-reconnect disabled, not attempting to reconnect");
-    s_a2d_state = APP_AV_STATE_DISCOVERING;
-    esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, 10, 0);
+    ESP_LOGI(BT_AV_TAG, "Auto-reconnect disabled, waiting for incoming connection");
+    Serial.println("waiting for incoming pair/a2dp");
+    set_scan_mode_connectable(true);
+    set_discoverability(ESP_BT_GENERAL_DISCOVERABLE);
+    s_a2d_state = APP_AV_STATE_UNCONNECTED;
     return false;
   }
   if (reconnect_status == AutoReconnect && reconnect_retries > 0) {
@@ -868,8 +900,9 @@ void BluetoothA2DPSource::bt_app_av_state_connecting_hdlr(uint16_t event,
        * Switch state to APP_AV_STATE_UNCONNECTED
        * when connecting lasts more than 2 heart beat intervals.
        */
-      if (++s_connecting_heatbeat_count >= 2) {
+      if (++s_connecting_heatbeat_count >= 6) {
         Serial.println("a2dp connect timeout");
+        esp_a2d_source_disconnect(peer_bd_addr);
         s_a2d_state = APP_AV_STATE_UNCONNECTED;
         s_connecting_heatbeat_count = 0;
       }
